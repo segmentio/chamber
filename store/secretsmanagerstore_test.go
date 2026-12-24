@@ -275,6 +275,75 @@ func TestSecretsManagerWrite(t *testing.T) {
 	})
 }
 
+func TestSecretsManagerWriteKeepsOtherValues(t *testing.T) {
+	ctx := context.Background()
+	const original = `{
+		"id": 12345678901234567890,
+		"port": 3306,
+		"enabled": true,
+		"empty": null,
+		"nested": {"foo": "bar"},
+		"array": [1, 2, 3],
+		"password": "old"
+	}`
+
+	setup := func() (*SecretsManagerStore, *string) {
+		current := original
+		return &SecretsManagerStore{
+			svc: &apiSecretsManagerMock{
+				DescribeSecretFunc: func(ctx context.Context, params *secretsmanager.DescribeSecretInput, optFns ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error) {
+					return &secretsmanager.DescribeSecretOutput{}, nil
+				},
+				GetSecretValueFunc: func(ctx context.Context, params *secretsmanager.GetSecretValueInput, optFns ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error) {
+					return &secretsmanager.GetSecretValueOutput{SecretString: aws.String(current)}, nil
+				},
+				PutSecretValueFunc: func(ctx context.Context, params *secretsmanager.PutSecretValueInput, optFns ...func(*secretsmanager.Options)) (*secretsmanager.PutSecretValueOutput, error) {
+					current = *params.SecretString
+					return &secretsmanager.PutSecretValueOutput{}, nil
+				},
+			},
+			stsSvc: &apiSTSMock{
+				GetCallerIdentityFunc: func(ctx context.Context, params *sts.GetCallerIdentityInput, optFns ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error) {
+					return mockGetCallerIdentity(params)
+				},
+			},
+		}, &current
+	}
+
+	check := func(t *testing.T, current string) {
+		var got map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(current), &got))
+		assert.Equal(t, `12345678901234567890`, string(got["id"]))
+		assert.Equal(t, `3306`, string(got["port"]))
+		assert.Equal(t, `true`, string(got["enabled"]))
+		assert.Equal(t, `null`, string(got["empty"]))
+		assert.Equal(t, `{"foo":"bar"}`, string(got["nested"]))
+		assert.Equal(t, `[1,2,3]`, string(got["array"]))
+	}
+
+	t.Run("Writing a key should not change the other values", func(t *testing.T) {
+		store, current := setup()
+		secretId := SecretId{Service: "test", Key: "password"}
+		require.NoError(t, store.Write(ctx, secretId, "new"))
+		check(t, *current)
+
+		secret, err := store.Read(ctx, secretId, -1)
+		require.NoError(t, err)
+		assert.Equal(t, "new", *secret.Value)
+		assert.Equal(t, 1, secret.Meta.Version)
+	})
+
+	t.Run("Deleting a key should not change the other values", func(t *testing.T) {
+		store, current := setup()
+		secretId := SecretId{Service: "test", Key: "password"}
+		require.NoError(t, store.Delete(ctx, secretId))
+		check(t, *current)
+
+		_, err := store.Read(ctx, secretId, -1)
+		assert.Equal(t, ErrSecretNotFound, err)
+	})
+}
+
 func TestSecretsManagerRead(t *testing.T) {
 	ctx := context.Background()
 	secrets := make(map[string]mockSecret)

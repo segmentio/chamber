@@ -129,7 +129,7 @@ func (s *SecretsManagerStore) SetConfig(ctx context.Context, config StoreConfig)
 func (s *SecretsManagerStore) Write(ctx context.Context, id SecretId, value string) error {
 	version := 1
 	// first read to get the current version
-	latest, err := s.readLatest(ctx, id.Service)
+	latest, raw, err := s.readLatestRaw(ctx, id.Service)
 	mustCreate := false
 	deleteKeyFromSecret := len(value) == 0
 
@@ -200,7 +200,21 @@ func (s *SecretsManagerStore) Write(ctx context.Context, id SecretId, value stri
 		latest[metadataKey] = rawMetadata
 	}
 
-	contents, err := json.Marshal(latest)
+	// Only touch the key being written and the metadata. All other values are
+	// kept as they are, because secretValueObject cannot represent every JSON
+	// value, for example nested objects.
+	for _, key := range []string{id.Key, metadataKey} {
+		value, ok := latest[key]
+		if !ok {
+			delete(raw, key)
+			continue
+		}
+		if raw[key], err = json.Marshal(value); err != nil {
+			return err
+		}
+	}
+
+	contents, err := json.Marshal(raw)
 	if err != nil {
 		return err
 	}
@@ -358,6 +372,15 @@ func (s *SecretsManagerStore) readVersion(ctx context.Context, id SecretId, vers
 }
 
 func (s *SecretsManagerStore) readLatest(ctx context.Context, service string) (secretValueObject, error) {
+	latest, _, err := s.readLatestRaw(ctx, service)
+	return latest, err
+}
+
+// readLatestRaw returns the latest value of the secret, both converted to
+// strings and with the original JSON of each key.
+func (s *SecretsManagerStore) readLatestRaw(ctx context.Context, service string) (secretValueObject, map[string]json.RawMessage, error) {
+	raw := map[string]json.RawMessage{}
+
 	getSecretValueInput := &secretsmanager.GetSecretValueInput{
 		SecretId: aws.String(service),
 	}
@@ -365,19 +388,26 @@ func (s *SecretsManagerStore) readLatest(ctx context.Context, service string) (s
 	resp, err := s.svc.GetSecretValue(ctx, getSecretValueInput)
 
 	if err != nil {
-		return secretValueObject{}, err
+		return secretValueObject{}, raw, err
 	}
 
 	if len(*resp.SecretString) == 0 {
-		return secretValueObject{}, ErrSecretNotFound
+		return secretValueObject{}, raw, ErrSecretNotFound
 	}
 
 	var obj secretValueObject
 	if obj, err = jsonToSecretValueObject(*resp.SecretString); err != nil {
-		return secretValueObject{}, err
+		return secretValueObject{}, raw, err
 	}
 
-	return obj, nil
+	if err := json.Unmarshal([]byte(*resp.SecretString), &raw); err != nil {
+		return secretValueObject{}, raw, err
+	}
+	if raw == nil { // the secret is the JSON value null
+		raw = map[string]json.RawMessage{}
+	}
+
+	return obj, raw, nil
 }
 
 func (s *SecretsManagerStore) WriteTags(ctx context.Context, id SecretId, tags map[string]string, deleteOtherTags bool) error {

@@ -144,12 +144,25 @@ func exportAsTFvars(params map[string]string, w io.Writer) error {
 	for _, k := range sortedKeys(params) {
 		key := sanitizeKey(strings.TrimPrefix(k, "tf_var_"))
 
-		_, err := w.Write([]byte(fmt.Sprintf(`%s = "%s"`+"\n", key, doubleQuoteEscape(params[k]))))
+		_, err := w.Write([]byte(fmt.Sprintf(`%s = "%s"`+"\n", key, hclEscape(params[k]))))
 		if err != nil {
 			return fmt.Errorf("failed to write variable with key %s: %v", k, err)
 		}
 	}
 	return nil
+}
+
+// hclEscape escapes a value for use inside an HCL quoted string. Unlike in a
+// shell, only template sequences make "$" special, and "\$" or "\`" is an error.
+func hclEscape(s string) string {
+	return strings.NewReplacer(
+		`\`, `\\`,
+		`"`, `\"`,
+		"\n", `\n`,
+		"\r", `\r`,
+		"${", "$${",
+		"%{", "%%{",
+	).Replace(s)
 }
 
 func exportAsJson(params map[string]string, w io.Writer) error {

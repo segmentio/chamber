@@ -40,3 +40,25 @@ func TestExportDotenv(t *testing.T) {
 		})
 	}
 }
+
+func TestExportTFvars(t *testing.T) {
+	tests := []struct {
+		name   string
+		value  string
+		output string
+	}{
+		{"simple string", `bar`, `foo = "bar"`},
+		{"dollar signs and backticks are literal", "pa$$w`rd", "foo = \"pa$$w`rd\""},
+		{"template sequences are escaped", `${a} %{b}`, `foo = "$${a} %%{b}"`},
+		{"quotes, backslashes and newlines are escaped", "\"a\\b\"\r\n", `foo = "\"a\\b\"\r\n"`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			err := exportAsTFvars(map[string]string{"tf_var_foo": test.value}, buf)
+
+			assert.Nil(t, err)
+			assert.Equal(t, test.output+"\n", buf.String())
+		})
+	}
+}

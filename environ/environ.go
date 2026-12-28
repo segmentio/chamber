@@ -114,17 +114,16 @@ func (e *Environ) LoadStrict(ctx context.Context, s store.Store, valueExpected s
 }
 
 func (e *Environ) loadStrict(ctx context.Context, s store.Store, valueExpected string, pristine bool, services ...string) error {
+	// check all services together: an expected env var may be filled by any of them
+	var allSecrets []store.RawSecret
 	for _, service := range services {
 		rawSecrets, err := s.ListRaw(ctx, utils.NormalizeService(service))
 		if err != nil {
 			return err
 		}
-		err = e.loadStrictOne(rawSecrets, valueExpected, pristine)
-		if err != nil {
-			return err
-		}
+		allSecrets = append(allSecrets, rawSecrets...)
 	}
-	return nil
+	return e.loadStrictOne(allSecrets, valueExpected, pristine)
 }
 
 func (e *Environ) loadStrictOne(rawSecrets []store.RawSecret, valueExpected string, pristine bool) error {

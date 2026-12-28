@@ -1,6 +1,7 @@
 package environ
 
 import (
+	"context"
 	"sort"
 	"testing"
 
@@ -107,6 +108,55 @@ func TestEnvironStrict(t *testing.T) {
 			}
 		})
 	}
+}
+
+// serviceStore returns canned secrets per service; other Store methods are unused
+type serviceStore struct {
+	store.Store
+	secrets map[string][]store.RawSecret
+}
+
+func (s serviceStore) ListRaw(ctx context.Context, service string) ([]store.RawSecret, error) {
+	return s.secrets[service], nil
+}
+
+func TestLoadStrictMultipleServices(t *testing.T) {
+	s := serviceStore{secrets: map[string][]store.RawSecret{
+		"db":    {{Key: "/db/db_password", Value: "hunter22"}, {Key: "/db/region", Value: "from-db"}},
+		"cache": {{Key: "/cache/cache_password", Value: "hunter23"}, {Key: "/cache/region", Value: "from-cache"}},
+	}}
+	parent := map[string]string{
+		"HOME":           "/tmp",
+		"DB_PASSWORD":    "chamberme",
+		"CACHE_PASSWORD": "chamberme",
+		"REGION":         "chamberme",
+	}
+	filled := map[string]string{
+		"DB_PASSWORD":    "hunter22",
+		"CACHE_PASSWORD": "hunter23",
+		"REGION":         "from-cache", // the last service wins, as without --strict
+	}
+
+	t.Run("pristine", func(t *testing.T) {
+		e := fromMap(parent)
+		assert.NoError(t, e.LoadStrict(context.Background(), s, "chamberme", true, "db", "cache"))
+		assert.Equal(t, filled, e.Map())
+	})
+
+	t.Run("!pristine", func(t *testing.T) {
+		e := fromMap(parent)
+		assert.NoError(t, e.LoadStrict(context.Background(), s, "chamberme", false, "db", "cache"))
+		assert.Equal(t, "/tmp", e.Map()["HOME"])
+		e.Unset("HOME")
+		assert.Equal(t, filled, e.Map())
+	})
+
+	t.Run("missing from every service", func(t *testing.T) {
+		e := fromMap(parent)
+		e.Set("EXTRA", "chamberme")
+		err := e.LoadStrict(context.Background(), s, "chamberme", false, "db", "cache")
+		assert.Equal(t, ErrStoreMissingKey{Key: "EXTRA", ValueExpected: "chamberme"}, err)
+	})
 }
 
 func TestMap(t *testing.T) {
